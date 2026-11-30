@@ -4,9 +4,14 @@ falae turns an article into a single narrated MP3. Send it an article in Markdow
 
 - Synthesis runs in the background: the API answers `202 Accepted` right away with where the file will be, and can call a webhook when it's done.
 - A CLI (`falae_cli.py`) runs the same pipeline without a server.
-- Cost: Chirp 3 HD is $30 per 1M characters, with the first 1M characters each month free. A 10k-character article costs about $0.30. See [pricing](https://cloud.google.com/text-to-speech/pricing).
+- Cost: Chirp 3 HD is $30 per 1M characters, with the first 1M characters each month free (approx. 90 articles/month). A 10k-character article costs about $0.30. See [pricing](https://cloud.google.com/text-to-speech/pricing).
+- This service takes care of converting Markdown to chunks of content containing audio markup. It will concat all the audio chunks later with ffmpeg.
 
 How it works inside, and why, is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## How do I use it?
+
+I host this service in my VPS in the same network as my self-hosted n8n. I have some workflows on n8n that send requests to the service to request audio generation, such as my reading list articles, that later gets stored in my Dropbox so I can listen to them conveniently when I'm doing my chores, for example. For personal use, you get high quality generated audio for free.
 
 ## API
 
@@ -20,6 +25,7 @@ curl -X POST localhost:8013/synthesize \
   -d '{"language": "en-US", "title": "My article", "content": "# My article\n\nFirst paragraph."}'
 ```
 
+
 | Field            | Required | Default  | Notes                                                                                                                                                                                                        |
 | ---------------- | -------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `language`       | yes      | —        | BCP-47 locale, e.g. `en-US`, or a bare language such as `en` (see [Languages](#languages-and-voices)). Selects the voice and the language of the spoken intro.                                               |
@@ -32,6 +38,7 @@ curl -X POST localhost:8013/synthesize \
 | `voice`          | no       | `Charon` | A Chirp 3 HD voice name, e.g. `Kore`, or a full voice name such as `en-US-Chirp3-HD-Kore`.                                                                                                                   |
 | `input_format`   | no       | `ssml`   | `ssml` or `markup`. Use `markup` if SSML (Preview for Chirp 3 HD) misbehaves.                                                                                                                                |
 | `speaking_rate`  | no       | `1.0`    | Between `0.25` and `2.0`.                                                                                                                                                                                    |
+
 
 - Optional fields can be sent as `""`, a whitespace-only string or `null`; they count as not sent and get their default. This suits callers such as n8n that send empty fields.
 - Unknown fields get a `422` that names them, so a typo such as `takeaway` is caught instead of silently dropped.
@@ -50,10 +57,12 @@ curl -X POST localhost:8013/synthesize \
 
 **Errors**
 
-| Status | When |
-|---|---|
-| `401` | `FALAE_API_KEY` is set and the `X-API-Key` header is missing or wrong. Checked before the body. |
-| `422` | The body is invalid (see above). |
+
+| Status | When                                                                                            |
+| ------ | ----------------------------------------------------------------------------------------------- |
+| `401`  | `FALAE_API_KEY` is set and the `X-API-Key` header is missing or wrong. Checked before the body. |
+| `422`  | The body is invalid (see above).                                                                |
+
 
 Failures during synthesis happen after the `202`, so they're reported in the logs (`synthesis failed for <file>`) and to the webhook, if set.
 
@@ -95,17 +104,19 @@ cp .env.sample .env   # then fill in the values you need
 
 `.env.sample` lists every setting with comments. `.env` is git- and docker-ignored. It's read by `docker compose`, by `uvicorn --env-file .env`, and by `falae_cli.py`. Variables already set in your shell take precedence.
 
-| Variable | Default | Notes |
-|---|---|---|
-| `FALAE_STORAGE` | `local` | Where MP3s go: `local`, `gcs` or `dropbox`. Fixed per server; requests can't choose. |
-| `FALAE_OUTPUT_DIR` | `output` | Used when `FALAE_STORAGE=local`. Ignored by `compose.yaml`, which writes to `./output`. |
-| `FALAE_GCS_BUCKET` | `com-talleye-falae` | Used when `FALAE_STORAGE=gcs`. See [Google Cloud setup](#google-cloud-setup). |
-| `FALAE_DROPBOX_FOLDER` | app folder root | Used when `FALAE_STORAGE=dropbox`, e.g. `/falae`. Created on the first upload. |
-| `FALAE_DROPBOX_APP_KEY`, `FALAE_DROPBOX_APP_SECRET`, `FALAE_DROPBOX_REFRESH_TOKEN` | — | Required when `FALAE_STORAGE=dropbox`; if any is missing the server won't start. See [Dropbox setup](#dropbox-setup). |
-| `FALAE_API_KEY` | — | Required value of the `X-API-Key` header on `POST /synthesize`. Unset means no key is needed (a warning is logged). Generate one with `openssl rand -base64 32`. |
-| `FALAE_WEBHOOK_URL` | — | `http` or `https` URL notified when each job finishes. Anything else stops the server at startup. The CLI ignores it. |
-| `GOOGLE_APPLICATION_CREDENTIALS` | — | Absolute path (no `~`) to a Google credentials JSON file. See [Google Cloud setup](#google-cloud-setup). |
-| `FALAE_PORT` | `8013` | Docker Compose only: host port, bound to `127.0.0.1`. |
+
+| Variable                                                                           | Default             | Notes                                                                                                                                                            |
+| ---------------------------------------------------------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FALAE_STORAGE`                                                                    | `local`             | Where MP3s go: `local`, `gcs` or `dropbox`. Fixed per server; requests can't choose.                                                                             |
+| `FALAE_OUTPUT_DIR`                                                                 | `output`            | Used when `FALAE_STORAGE=local`. Ignored by `compose.yaml`, which writes to `./output`.                                                                          |
+| `FALAE_GCS_BUCKET`                                                                 | `com-talleye-falae` | Used when `FALAE_STORAGE=gcs`. See [Google Cloud setup](#google-cloud-setup).                                                                                    |
+| `FALAE_DROPBOX_FOLDER`                                                             | app folder root     | Used when `FALAE_STORAGE=dropbox`, e.g. `/falae`. Created on the first upload.                                                                                   |
+| `FALAE_DROPBOX_APP_KEY`, `FALAE_DROPBOX_APP_SECRET`, `FALAE_DROPBOX_REFRESH_TOKEN` | —                   | Required when `FALAE_STORAGE=dropbox`; if any is missing the server won't start. See [Dropbox setup](#dropbox-setup).                                            |
+| `FALAE_API_KEY`                                                                    | —                   | Required value of the `X-API-Key` header on `POST /synthesize`. Unset means no key is needed (a warning is logged). Generate one with `openssl rand -base64 32`. |
+| `FALAE_WEBHOOK_URL`                                                                | —                   | `http` or `https` URL notified when each job finishes. Anything else stops the server at startup. The CLI ignores it.                                            |
+| `GOOGLE_APPLICATION_CREDENTIALS`                                                   | —                   | Absolute path (no `~`) to a Google credentials JSON file. See [Google Cloud setup](#google-cloud-setup).                                                         |
+| `FALAE_PORT`                                                                       | `8013`              | Docker Compose only: host port, bound to `127.0.0.1`.                                                                                                            |
+
 
 ## Local development
 
@@ -215,8 +226,9 @@ Only needed with `FALAE_STORAGE=dropbox` (or `--storage dropbox`). Do this once.
 3. On the **Settings** tab, copy the **App key** and **App secret**.
 4. Get a refresh token. Open this URL in a browser, approve, and copy the code shown:
    ```
-   https://www.dropbox.com/oauth2/authorize?client_id=APP_KEY&response_type=code&token_access_type=offline
+    https://www.dropbox.com/oauth2/authorize?client_id=APP_KEY&response_type=code&token_access_type=offline
    ```
+
    Then exchange the code (it's valid for a few minutes) and copy `refresh_token` from the response:
    ```sh
    curl https://api.dropboxapi.com/oauth2/token \
@@ -237,8 +249,8 @@ falae is meant to run on a server (e.g. a VPS) with Docker Compose, next to the 
 4. Restrict the secrets to your user: `chmod 600 .env /path/to/key.json`.
 5. Start it:
    ```sh
-   docker compose up --build -d
-   curl localhost:8013/healthz
+    docker compose up --build -d
+    curl localhost:8013/healthz
    ```
 
 What `compose.yaml` does:
